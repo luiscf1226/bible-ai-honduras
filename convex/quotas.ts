@@ -5,7 +5,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { markActive, markLimitHit } from "./activeDays";
 import { hondurasDateKey } from "./devotional";
-import { entitlementIsActive } from "./entitlements";
+import { isPremium } from "./premium";
 import { QUOTA_LIMITS, type QuotaModule } from "./quotaLimits";
 
 const moduleValidator = v.union(
@@ -40,13 +40,9 @@ async function usageRow(ctx: QueryCtx | MutationCtx, userId: Id<"users">, module
     .unique();
 }
 
-async function isUserPro(ctx: QueryCtx | MutationCtx, userId: Id<"users">, now = Date.now()): Promise<boolean> {
-  const row = await ctx.db
-    .query("entitlements")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .unique();
-  return entitlementIsActive(row, now);
-}
+// Pro = el flag is_premium de `premium.ts`, la misma definición que las
+// funciones premium.
+const isUserPro = isPremium;
 
 /**
  * Consume una unidad de cuota dentro de otra mutación (p. ej. reservar un

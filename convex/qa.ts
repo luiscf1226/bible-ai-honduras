@@ -308,8 +308,9 @@ export const prepareGroupGuide = action({
     }
     await ctx.runQuery(api.users.requireAiConsent, {});
 
-    const entitlement = await ctx.runQuery(api.entitlements.mine, {});
-    if (!entitlement?.isPro) {
+    // Bloqueo premium del servidor (`premium.checkFeature`, flag is_premium).
+    const gate = await ctx.runQuery(internal.premium.checkFeature, { feature: "groupGuide" });
+    if (!gate.allowed) {
       return { status: "pro_required" };
     }
 
