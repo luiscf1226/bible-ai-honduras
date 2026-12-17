@@ -18,6 +18,7 @@ const modules = {
   "./users.ts": () => import("../users"),
   "./quotas.ts": () => import("../quotas"),
   "./entitlements.ts": () => import("../entitlements"),
+  "./premium.ts": () => import("../premium"),
   "./devotional.ts": () => import("../devotional"),
   "./devotionalCatalog.ts": () => import("../devotionalCatalog"),
   "./bibleVersions.ts": () => import("../bibleVersions"),

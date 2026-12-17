@@ -30,5 +30,11 @@ export const PAYMENTS_ENABLED = paymentsMode() !== "off";
  */
 export const PRO_MONTHLY_PRICE_USD = 2.99;
 
+/** Precio del plan anual en las tiendas (docs/premium.md). Mismo criterio. */
+export const PRO_ANNUAL_PRICE_USD = 24.99;
+
+/** Prueba gratis de los dos planes, como oferta introductoria de la tienda. */
+export const PRO_TRIAL_DAYS = 7;
+
 /** Hasta tener metadata de builds públicos separada de TestFlight en el backend. */
 export const IOS_UPDATE_CHECKS_ENABLED = false;

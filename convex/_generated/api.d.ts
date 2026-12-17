@@ -49,6 +49,7 @@ import type * as offlineBible from "../offlineBible.js";
 import type * as offlineBiblePackage from "../offlineBiblePackage.js";
 import type * as personalDates from "../personalDates.js";
 import type * as prayers from "../prayers.js";
+import type * as premium from "../premium.js";
 import type * as push from "../push.js";
 import type * as pushCore from "../pushCore.js";
 import type * as qa from "../qa.js";
@@ -147,6 +148,7 @@ declare const fullApi: ApiFromModules<{
   offlineBiblePackage: typeof offlineBiblePackage;
   personalDates: typeof personalDates;
   prayers: typeof prayers;
+  premium: typeof premium;
   push: typeof push;
   pushCore: typeof pushCore;
   qa: typeof qa;

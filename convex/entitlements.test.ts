@@ -407,3 +407,85 @@ describe("firstProAt de filas Pro anteriores al campo", () => {
     expect((await t.run((ctx) => ctx.db.get(rowId)))?.firstProAt).toBe(created);
   });
 });
+
+describe("prueba gratis de 7 días (docs/premium.md)", () => {
+  const SECRET = "secret";
+  const hookCtx = (t: ReturnType<typeof convexTest>) =>
+    ({
+      runMutation: async (_ref: unknown, args: Record<string, unknown>) =>
+        t.mutation(internal.entitlements.upsertFromWebhook, args as { clerkId: string; isPro: boolean }),
+    }) as Pick<GenericActionCtx<DataModel>, "runMutation">;
+  const send = (t: ReturnType<typeof convexTest>, event: Record<string, unknown>) =>
+    handleRevenueCatWebhook(
+      hookCtx(t),
+      new Request("https://example.convex.site/revenuecat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${SECRET}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ event: { app_user_id: "user_trial", entitlement_ids: ["pro"], ...event } }),
+      }),
+      SECRET,
+    );
+  const row = (t: ReturnType<typeof convexTest>) => t.run((ctx) => ctx.db.query("entitlements").unique());
+
+  it("parseRevenueCatEvent lee period_type, product_id e is_trial_conversion", () => {
+    expect(
+      parseRevenueCatEvent({
+        event: { type: "RENEWAL", app_user_id: "u", period_type: "NORMAL", product_id: "pro_annual", is_trial_conversion: true },
+      }),
+    ).toMatchObject({ periodType: "NORMAL", productId: "pro_annual", isTrialConversion: true });
+    expect(parseRevenueCatEvent({ event: { type: "RENEWAL", app_user_id: "u", period_type: 3 } })?.periodType).toBeUndefined();
+  });
+
+  it("un TRIAL da Pro pero no es conversión; la RENEWAL de conversión sí", async () => {
+    const t = convexTest(schema, modules);
+    await asUser(t, "user_trial").mutation(api.users.upsert, {});
+
+    await send(t, { type: "INITIAL_PURCHASE", period_type: "TRIAL", product_id: "pro_annual", expiration_at_ms: Date.now() + 7 * 864e5 });
+    let entitlement = await row(t);
+    expect(entitlement).toMatchObject({ isPro: true, periodType: "TRIAL", productId: "pro_annual" });
+    expect(entitlement?.trialStartedAt).toBeTypeOf("number");
+    expect(entitlement?.firstProAt).toBeUndefined();
+    expect(entitlement?.trialConvertedAt).toBeUndefined();
+    expect(await asUser(t, "user_trial").query(api.entitlements.mine, {})).toMatchObject({ isPro: true });
+
+    // Cancelar durante la prueba no es conversión ni reinicia la prueba.
+    const started = entitlement?.trialStartedAt;
+    await send(t, { type: "CANCELLATION", period_type: "TRIAL", product_id: "pro_annual" });
+    entitlement = await row(t);
+    expect(entitlement?.firstProAt).toBeUndefined();
+    expect(entitlement?.trialStartedAt).toBe(started);
+
+    await send(t, { type: "UNCANCELLATION", period_type: "TRIAL", product_id: "pro_annual" });
+    await send(t, { type: "RENEWAL", period_type: "NORMAL", product_id: "pro_annual", is_trial_conversion: true });
+    entitlement = await row(t);
+    expect(entitlement?.periodType).toBe("NORMAL");
+    expect(entitlement?.firstProAt).toBeTypeOf("number");
+    expect(entitlement?.trialConvertedAt).toBe(entitlement?.firstProAt);
+
+    // Una renovación más no mueve la fecha de conversión.
+    const converted = entitlement?.firstProAt;
+    await send(t, { type: "RENEWAL", period_type: "NORMAL", product_id: "pro_annual" });
+    expect((await row(t))?.firstProAt).toBe(converted);
+  });
+
+  it("una prueba que vence sin pagar no cuenta como conversión", async () => {
+    const t = convexTest(schema, modules);
+    await asUser(t, "user_trial").mutation(api.users.upsert, {});
+    await send(t, { type: "INITIAL_PURCHASE", period_type: "TRIAL", product_id: "pro_monthly" });
+    await send(t, { type: "EXPIRATION", period_type: "TRIAL", product_id: "pro_monthly" });
+    const entitlement = await row(t);
+    expect(entitlement).toMatchObject({ isPro: false });
+    expect(entitlement?.firstProAt).toBeUndefined();
+    expect(entitlement?.trialConvertedAt).toBeUndefined();
+  });
+
+  it("una compra sin prueba (NORMAL) es conversión desde el primer cobro", async () => {
+    const t = convexTest(schema, modules);
+    await asUser(t, "user_trial").mutation(api.users.upsert, {});
+    await send(t, { type: "INITIAL_PURCHASE", period_type: "NORMAL", product_id: "pro_monthly" });
+    const entitlement = await row(t);
+    expect(entitlement?.firstProAt).toBeTypeOf("number");
+    expect(entitlement?.trialStartedAt).toBeUndefined();
+    expect(entitlement?.trialConvertedAt).toBeUndefined();
+  });
+});

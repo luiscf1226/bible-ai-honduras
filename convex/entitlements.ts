@@ -102,7 +102,52 @@ export type RevenueCatEvent = {
   appUserId: string;
   entitlementIds: string[] | null;
   expirationAtMs?: number;
+  /** "TRIAL" · "INTRO" · "NORMAL" · "PROMOTIONAL" · "PREPAID". */
+  periodType?: string;
+  /** `pro_monthly` · `pro_annual` (o el id de la tienda). */
+  productId?: string;
+  /** RENEWAL que cierra una prueba gratis con el primer cobro. */
+  isTrialConversion?: boolean;
 };
+
+export const TRIAL_PERIOD_TYPE = "TRIAL";
+// Eventos que son un cobro real cuando no vienen en período de prueba.
+const CHARGE_EVENT_TYPES = new Set(["INITIAL_PURCHASE", "RENEWAL"]);
+
+type ConversionFields = {
+  firstProAt?: number;
+  trialStartedAt?: number;
+  trialConvertedAt?: number;
+};
+
+/**
+ * Prueba gratis vs. conversión (docs/premium.md). Una prueba da Pro pero no es
+ * una conversión: `firstProAt` (pro.new, pro.conversion) se fija recién con el
+ * primer cobro real — una compra o renovación fuera de la prueba, como la
+ * RENEWAL con `is_trial_conversion`. Lo que no es del webhook (beta, modo de
+ * prueba) no trae `eventType` y cuenta como antes: Pro = conversión.
+ */
+export function conversionFields(
+  existing: (ConversionFields & { isPro: boolean; periodType?: string; _creationTime: number }) | null,
+  update: { isPro: boolean; eventType?: string; periodType?: string; isTrialConversion?: boolean },
+  now: number,
+): ConversionFields {
+  const inTrial = update.periodType === TRIAL_PERIOD_TYPE;
+  const realCharge =
+    update.isPro && !inTrial && (update.eventType === undefined || CHARGE_EVENT_TYPES.has(update.eventType));
+  // Una fila que ya era Pro pagado antes de existir `firstProAt` no es una
+  // conversión nueva: toma la fecha de la fila. Una prueba nunca.
+  const legacyPaid =
+    existing?.isPro === true && existing.trialStartedAt === undefined && existing.periodType !== TRIAL_PERIOD_TYPE;
+  const firstProAt = existing?.firstProAt ?? (legacyPaid ? existing._creationTime : realCharge ? now : undefined);
+  const trialStartedAt = existing?.trialStartedAt ?? (update.isPro && inTrial ? now : undefined);
+  const convertsTrial =
+    realCharge &&
+    existing?.trialStartedAt !== undefined &&
+    (update.isTrialConversion === true || existing.periodType === TRIAL_PERIOD_TYPE);
+  const trialConvertedAt = existing?.trialConvertedAt ?? (convertsTrial ? now : undefined);
+  return { firstProAt, trialStartedAt, trialConvertedAt };
+}
 
 export function parseRevenueCatEvent(body: unknown): RevenueCatEvent | null {
   if (typeof body !== "object" || body === null) {
@@ -128,6 +173,9 @@ export function parseRevenueCatEvent(body: unknown): RevenueCatEvent | null {
     appUserId: record.app_user_id,
     entitlementIds,
     expirationAtMs,
+    periodType: typeof record.period_type === "string" ? record.period_type : undefined,
+    productId: typeof record.product_id === "string" ? record.product_id : undefined,
+    isTrialConversion: record.is_trial_conversion === true ? true : undefined,
   };
 }
 
@@ -185,6 +233,10 @@ export async function handleRevenueCatWebhook(
     clerkId: event.appUserId,
     isPro,
     expiresAt: event.expirationAtMs,
+    eventType: event.type,
+    periodType: event.periodType,
+    productId: event.productId,
+    isTrialConversion: event.isTrialConversion,
   });
 
   return new Response(JSON.stringify({ ok: true }), {
@@ -202,33 +254,34 @@ async function findEntitlementByUser(ctx: QueryCtx, userId: Id<"users">) {
 
 async function upsertEntitlement(
   ctx: MutationCtx,
-  args: { userId: Id<"users">; isPro: boolean; expiresAt?: number; source?: string },
+  args: {
+    userId: Id<"users">;
+    isPro: boolean;
+    expiresAt?: number;
+    source?: string;
+    eventType?: string;
+    periodType?: string;
+    productId?: string;
+    isTrialConversion?: boolean;
+  },
 ) {
   const existing = await findEntitlementByUser(ctx, args.userId);
   const updatedAt = Date.now();
   const source = args.source ?? ENTITLEMENT_SOURCE;
-  // Una fila que ya era Pro antes de existir este campo no es una conversión
-  // nueva: toma la fecha de la fila.
-  const firstProAt =
-    existing?.firstProAt ?? (existing?.isPro ? existing._creationTime : args.isPro ? updatedAt : undefined);
-  if (existing) {
-    await ctx.db.patch(existing._id, {
-      isPro: args.isPro,
-      expiresAt: args.expiresAt,
-      source,
-      updatedAt,
-      firstProAt,
-    });
-    return existing._id;
-  }
-  return await ctx.db.insert("entitlements", {
-    userId: args.userId,
+  const fields = {
     isPro: args.isPro,
     expiresAt: args.expiresAt,
     source,
     updatedAt,
-    firstProAt,
-  });
+    periodType: args.periodType,
+    productId: args.productId,
+    ...conversionFields(existing, args, updatedAt),
+  };
+  if (existing) {
+    await ctx.db.patch(existing._id, fields);
+    return existing._id;
+  }
+  return await ctx.db.insert("entitlements", { userId: args.userId, ...fields });
 }
 
 // Lo llama el webhook. `clerkId` = RevenueCat `app_user_id` = Clerk subject.
@@ -239,6 +292,10 @@ export const upsertFromWebhook = internalMutation({
     clerkId: v.string(),
     isPro: v.boolean(),
     expiresAt: v.optional(v.number()),
+    eventType: v.optional(v.string()),
+    periodType: v.optional(v.string()),
+    productId: v.optional(v.string()),
+    isTrialConversion: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const user = await findByClerkId(ctx, args.clerkId);
@@ -249,6 +306,10 @@ export const upsertFromWebhook = internalMutation({
       userId: user._id,
       isPro: args.isPro,
       expiresAt: args.expiresAt,
+      eventType: args.eventType,
+      periodType: args.periodType,
+      productId: args.productId,
+      isTrialConversion: args.isTrialConversion,
     });
     return { ignored: false as const, userId: user._id };
   },

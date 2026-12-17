@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  annualSavingsPercent,
+  freeTrialDaysOf,
   getMonthlyOffer,
+  getPlanOffers,
+  purchasePlan,
   logIn,
   logOut,
   purchasesConfigured,
@@ -258,5 +262,79 @@ describe("precio real de la tienda (#144)", () => {
     setRevenueCatNativeForTests(mockNative({ logIn: vi.fn().mockRejectedValue({ code: "10" }) }));
     await expect(purchaseMonthly("user_x")).resolves.toEqual({ ok: false, reason: "network_error" });
     await expect(restorePurchases("user_x")).resolves.toEqual({ ok: false, reason: "network_error" });
+  });
+});
+
+describe("planes mensual y anual (docs/premium.md)", () => {
+  beforeEach(() => {
+    vi.stubEnv("EXPO_PUBLIC_REVENUECAT_API_KEY", "test_public_key");
+  });
+
+  afterEach(() => {
+    resetRevenueCatForTests();
+    vi.unstubAllEnvs();
+  });
+
+  const monthly = {
+    identifier: "$rc_monthly",
+    product: { priceString: "L 74.00", title: "Pro mensual", price: 74, introPrice: { price: 0, periodUnit: "WEEK", periodNumberOfUnits: 1 } },
+  };
+  const annual = {
+    identifier: "$rc_annual",
+    product: { priceString: "L 620.00", title: "Pro anual", price: 620, introPrice: { price: 0, periodUnit: "DAY", periodNumberOfUnits: 7 } },
+  };
+
+  it("lee los paquetes monthly y annual de offerings.current, con prueba y ahorro", async () => {
+    setRevenueCatNativeForTests(mockNative({ getOfferings: vi.fn().mockResolvedValue({ current: { monthly, annual } }) }));
+    await expect(getPlanOffers("user_clerk_ana")).resolves.toEqual({
+      ok: true,
+      offers: {
+        monthly: { plan: "monthly", priceString: "L 74.00", title: "Pro mensual", price: 74, freeTrialDays: 7 },
+        annual: { plan: "annual", priceString: "L 620.00", title: "Pro anual", price: 620, freeTrialDays: 7 },
+        annualSavingsPercent: 30,
+      },
+    });
+  });
+
+  it("con un solo plan en la tienda muestra ese; sin ninguno, offering_unavailable", async () => {
+    setRevenueCatNativeForTests(mockNative({ getOfferings: vi.fn().mockResolvedValue({ current: { annual } }) }));
+    const result = await getPlanOffers();
+    expect(result.ok && result.offers.monthly).toBeNull();
+    expect(result.ok && result.offers.annual?.priceString).toBe("L 620.00");
+    expect(result.ok && result.offers.annualSavingsPercent).toBeNull();
+
+    resetRevenueCatForTests();
+    setRevenueCatNativeForTests(mockNative({ getOfferings: vi.fn().mockResolvedValue({ current: { monthly: { product: { priceString: "" } } } }) }));
+    await expect(getPlanOffers()).resolves.toEqual({ ok: false, reason: "offering_unavailable" });
+  });
+
+  it("la prueba gratis sale de la tienda: introPrice en 0 o la fase gratis de Android", () => {
+    expect(freeTrialDaysOf(monthly)).toBe(7);
+    expect(freeTrialDaysOf({ product: { priceString: "x", defaultOption: { freePhase: { billingPeriod: { unit: "DAY", value: 7 } } } } })).toBe(7);
+    // Ya usó la prueba o la oferta no es gratis: sin prueba.
+    expect(freeTrialDaysOf({ product: { priceString: "x", introPrice: null } })).toBeNull();
+    expect(freeTrialDaysOf({ product: { priceString: "x", introPrice: { price: 0.99, periodUnit: "MONTH", periodNumberOfUnits: 1 } } })).toBeNull();
+  });
+
+  it("el ahorro del anual sale de los precios, no de un número escrito", () => {
+    expect(annualSavingsPercent(2.99, 24.99)).toBe(30);
+    expect(annualSavingsPercent(2.99, 40)).toBeNull();
+    expect(annualSavingsPercent(null, 24.99)).toBeNull();
+  });
+
+  it("purchasePlan compra el paquete del plan elegido", async () => {
+    const native = mockNative({ getOfferings: vi.fn().mockResolvedValue({ current: { monthly, annual } }) });
+    setRevenueCatNativeForTests(native);
+    await expect(purchasePlan("annual", "user_clerk_ana")).resolves.toEqual({ ok: true });
+    expect(native.purchasePackage).toHaveBeenCalledWith(annual);
+    await expect(purchasePlan("monthly", "user_clerk_ana")).resolves.toEqual({ ok: true });
+    expect(native.purchasePackage).toHaveBeenLastCalledWith(monthly);
+  });
+
+  it("sin el paquete del plan elegido no compra otro", async () => {
+    const native = mockNative({ getOfferings: vi.fn().mockResolvedValue({ current: { monthly } }) });
+    setRevenueCatNativeForTests(native);
+    await expect(purchasePlan("annual")).resolves.toEqual({ ok: false, reason: "offering_unavailable" });
+    expect(native.purchasePackage).not.toHaveBeenCalled();
   });
 });

@@ -8,20 +8,26 @@
  * se guarda en `users.clerkId`. El webhook busca al usuario por ese id.
  *
  * Contrato de producto (nombres estables):
- *   entitlement `pro` · offering `default` · Test Store product `pro_monthly`
+ *   entitlement `pro` · offering `default` · paquetes Monthly (`pro_monthly`)
+ *   y Annual (`pro_annual`), los dos con prueba gratis de 7 días como oferta
+ *   introductoria de la tienda (docs/revenuecat-sandbox.md).
  * El precio vive en App Store / Google Play y llega por RevenueCat ya
  * localizado (`product.priceString`, #144). Ni este módulo ni la UI lo escriben.
  *
  * Expo Go y web no completan una compra real. Hace falta un development build.
  */
 
-import { paymentsMode, PRO_MONTHLY_PRICE_USD } from "./releaseConfig";
+import { paymentsMode, PRO_ANNUAL_PRICE_USD, PRO_MONTHLY_PRICE_USD, PRO_TRIAL_DAYS } from "./releaseConfig";
 
 export const REVENUECAT_PRODUCT = {
   entitlementId: "pro",
   offeringId: "default",
   productId: "pro_monthly",
+  annualProductId: "pro_annual",
 } as const;
+
+export type ProPlan = "monthly" | "annual";
+export const PRO_PLANS: readonly ProPlan[] = ["monthly", "annual"];
 
 export const REVENUECAT_ENTITLEMENT_ID = REVENUECAT_PRODUCT.entitlementId;
 export const REVENUECAT_OFFERING_ID = REVENUECAT_PRODUCT.offeringId;
@@ -48,12 +54,42 @@ export type MonthlyOffer = {
   title: string | null;
 };
 
-export type MonthlyOfferResult =
-  | { ok: true; offer: MonthlyOffer }
-  | { ok: false; reason: "not_configured" | "dev_build_required" | "offering_unavailable" | "network_error" };
+export type OfferFailureReason = "not_configured" | "dev_build_required" | "offering_unavailable" | "network_error";
+
+export type MonthlyOfferResult = { ok: true; offer: MonthlyOffer } | { ok: false; reason: OfferFailureReason };
+
+/** Un plan del paywall con lo que manda la tienda. */
+export type PlanOffer = MonthlyOffer & {
+  plan: ProPlan;
+  /** Precio numérico en la moneda de la tienda; solo para calcular el ahorro. */
+  price: number | null;
+  /** Días de prueba gratis si la tienda la ofrece a esta cuenta; si no, null. */
+  freeTrialDays: number | null;
+};
+
+export type PlanOffers = {
+  monthly: PlanOffer | null;
+  annual: PlanOffer | null;
+  /** Cuánto menos cuesta el anual que 12 meses, en %, con precios de la tienda. */
+  annualSavingsPercent: number | null;
+};
+
+export type PlanOffersResult = { ok: true; offers: PlanOffers } | { ok: false; reason: OfferFailureReason };
+
+type BillingPeriod = { unit?: string; value?: number } | null;
 
 /** Lo mínimo del paquete de RevenueCat que se lee acá. */
-type RevenueCatPackage = { product?: { priceString?: string; title?: string } | null };
+type RevenueCatPackage = {
+  product?: {
+    priceString?: string;
+    title?: string;
+    price?: number;
+    // iOS (y Android en SDKs que lo completan): oferta introductoria.
+    introPrice?: { price?: number; periodUnit?: string; periodNumberOfUnits?: number } | null;
+    // Android: fase gratis de la opción por defecto del plan base.
+    defaultOption?: { freePhase?: { billingPeriod?: BillingPeriod } | null } | null;
+  } | null;
+};
 
 export class RevenueCatDevBuildRequiredError extends Error {
   constructor() {
@@ -70,7 +106,9 @@ export type RevenueCatNative = {
   // Opcional: no todas las versiones del binding lo exponen, y los fakes de
   // los tests que solo prueban compra no tienen por qué implementarlo.
   logOut?: () => Promise<unknown>;
-  getOfferings: () => Promise<{ current?: { monthly?: RevenueCatPackage | null } | null }>;
+  getOfferings: () => Promise<{
+    current?: { monthly?: RevenueCatPackage | null; annual?: RevenueCatPackage | null } | null;
+  }>;
   purchasePackage: (pkg: unknown) => Promise<unknown>;
   restorePurchases: () => Promise<unknown>;
   // Atributos del suscriptor en RevenueCat (`referred_by`). Opcional por lo
@@ -108,6 +146,26 @@ export const TEST_MODE_OFFER: MonthlyOffer = {
   priceString: `US$${PRO_MONTHLY_PRICE_USD.toFixed(2)}`,
   title: "Bible AI Honduras Pro (prueba)",
 };
+
+/** Los dos planes del modo de prueba, con los precios de docs/premium.md. */
+export const TEST_MODE_PLAN_OFFERS: PlanOffers = {
+  monthly: { ...TEST_MODE_OFFER, plan: "monthly", price: PRO_MONTHLY_PRICE_USD, freeTrialDays: PRO_TRIAL_DAYS },
+  annual: {
+    priceString: `US$${PRO_ANNUAL_PRICE_USD.toFixed(2)}`,
+    title: "Bible AI Honduras Pro anual (prueba)",
+    plan: "annual",
+    price: PRO_ANNUAL_PRICE_USD,
+    freeTrialDays: PRO_TRIAL_DAYS,
+  },
+  annualSavingsPercent: annualSavingsPercent(PRO_MONTHLY_PRICE_USD, PRO_ANNUAL_PRICE_USD),
+};
+
+/** % que se ahorra con el anual contra 12 meses. null si no se puede saber o no ahorra. */
+export function annualSavingsPercent(monthly: number | null | undefined, annual: number | null | undefined): number | null {
+  if (!monthly || !annual || monthly <= 0 || annual <= 0) return null;
+  const percent = Math.round((1 - annual / (monthly * 12)) * 100);
+  return percent > 0 ? percent : null;
+}
 
 function publicApiKey(): string {
   const key = process.env.EXPO_PUBLIC_REVENUECAT_API_KEY;
@@ -253,6 +311,64 @@ function offerFrom(monthly: RevenueCatPackage | null | undefined): MonthlyOffer 
   return { priceString, title: title ? title : null };
 }
 
+const PERIOD_DAYS: Record<string, number> = { DAY: 1, WEEK: 7, MONTH: 30, YEAR: 365 };
+
+function periodDays(unit: string | undefined, value: number | undefined): number | null {
+  const days = unit ? PERIOD_DAYS[unit.toUpperCase()] : undefined;
+  return days && value && value > 0 ? days * value : null;
+}
+
+/** Días de prueba gratis que la tienda ofrece a esta cuenta (si ya la usó, no viene). */
+export function freeTrialDaysOf(pkg: RevenueCatPackage | null | undefined): number | null {
+  const intro = pkg?.product?.introPrice;
+  if (intro && intro.price === 0) {
+    const days = periodDays(intro.periodUnit, intro.periodNumberOfUnits);
+    if (days) return days;
+  }
+  const free = pkg?.product?.defaultOption?.freePhase?.billingPeriod;
+  return periodDays(free?.unit, free?.value);
+}
+
+function planOfferFrom(plan: ProPlan, pkg: RevenueCatPackage | null | undefined): PlanOffer | null {
+  const offer = offerFrom(pkg);
+  if (!offer) return null;
+  const price = typeof pkg?.product?.price === "number" ? pkg.product.price : null;
+  return { ...offer, plan, price, freeTrialDays: freeTrialDaysOf(pkg) };
+}
+
+/** Planes mensual y anual del offering current. Basta con uno para vender. */
+export function planOffersFrom(current: { monthly?: RevenueCatPackage | null; annual?: RevenueCatPackage | null } | null | undefined): PlanOffers | null {
+  const monthly = planOfferFrom("monthly", current?.monthly);
+  const annual = planOfferFrom("annual", current?.annual);
+  if (!monthly && !annual) return null;
+  return { monthly, annual, annualSavingsPercent: annualSavingsPercent(monthly?.price, annual?.price) };
+}
+
+/**
+ * Precio real de los paquetes mensual y anual del offering `default`. Igual
+ * que el mensual (#144): sin precio de la tienda, ese plan no se muestra.
+ */
+export async function getPlanOffers(clerkUserId?: string): Promise<PlanOffersResult> {
+  if (paymentsMode() === "test") {
+    return { ok: true, offers: TEST_MODE_PLAN_OFFERS };
+  }
+  if (!purchasesConfigured()) {
+    return { ok: false, reason: "not_configured" };
+  }
+  const native = await loadNative();
+  if (!native) {
+    return { ok: false, reason: "dev_build_required" };
+  }
+  try {
+    await ensureConfigured(native, clerkUserId);
+    const offerings = await native.getOfferings();
+    const offers = planOffersFrom(offerings.current);
+    return offers ? { ok: true, offers } : { ok: false, reason: "offering_unavailable" };
+  } catch (error) {
+    return { ok: false, reason: isNetworkError(error) ? "network_error" : "offering_unavailable" };
+  }
+}
+
 /**
  * Precio real del paquete mensual del offering `default` (#144). El paywall
  * no muestra precio ni deja comprar hasta tener esto: Apple rechaza un precio
@@ -280,6 +396,11 @@ export async function getMonthlyOffer(clerkUserId?: string): Promise<MonthlyOffe
 }
 
 export async function purchaseMonthly(clerkUserId?: string): Promise<PurchaseResult> {
+  return purchasePlan("monthly", clerkUserId);
+}
+
+/** Compra el paquete del plan elegido (`monthly` o `annual`) del offering current. */
+export async function purchasePlan(plan: ProPlan, clerkUserId?: string): Promise<PurchaseResult> {
   if (!purchasesConfigured()) {
     return { ok: false, reason: "not_configured" };
   }
@@ -292,11 +413,11 @@ export async function purchaseMonthly(clerkUserId?: string): Promise<PurchaseRes
     // `logIn` también falla y no puede escaparse como excepción.
     await identify(native, clerkUserId);
     const offerings = await native.getOfferings();
-    const monthly = offerings.current?.monthly;
-    if (!monthly) {
+    const pkg = offerings.current?.[plan];
+    if (!pkg) {
       return { ok: false, reason: "offering_unavailable" };
     }
-    await native.purchasePackage(monthly);
+    await native.purchasePackage(pkg);
     return { ok: true };
   } catch (error) {
     if (isUserCancelled(error)) {

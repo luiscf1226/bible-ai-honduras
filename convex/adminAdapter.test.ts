@@ -202,6 +202,8 @@ describe("adminAdapter (#235)", () => {
     expect(value("quota.usage", "qa")).toBe(7);
     expect(value("pro.new")).toBe(1);
     expect(value("pro.conversion_after_limit")).toBe(50);
+    expect(value("trial.start")).toBe(0);
+    expect(value("trial.converted")).toBe(0);
 
     const report = await t.query(internal.monetization.report, { days: 1 });
     expect(report).toEqual([]);
@@ -215,6 +217,41 @@ describe("adminAdapter (#235)", () => {
       "quota.limit_hit.by": { qa: 1, voices: 1 },
       "pro.new": 1,
     });
+  });
+
+  it("prueba gratis: trial.start y trial.converted, y la prueba no cuenta como Pro pagado", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t = setup();
+    vi.setSystemTime(NOON - 10 * 24 * HOUR);
+    const user = (clerkId: string) =>
+      t.run((ctx) => ctx.db.insert("users", { clerkId, bibleVersion: "RV1909", referralCode: clerkId, activeDays: [DAY] }));
+    const enPrueba = await user("en_prueba");
+    const convertida = await user("convertida");
+    const pagaSinPrueba = await user("paga_sin_prueba");
+    await t.run(async (ctx) => {
+      // Empezó la prueba hoy: Pro sin conversión.
+      await ctx.db.insert("entitlements", {
+        userId: enPrueba, isPro: true, source: "revenuecat_webhook", updatedAt: NOON, periodType: "TRIAL", trialStartedAt: NOON, expiresAt: NOON + 7 * 24 * HOUR,
+      });
+      // Empezó hace 7 días y hoy se cobró el primer mes.
+      await ctx.db.insert("entitlements", {
+        userId: convertida, isPro: true, source: "revenuecat_webhook", updatedAt: NOON, periodType: "NORMAL",
+        trialStartedAt: NOON - 7 * 24 * HOUR, trialConvertedAt: NOON, firstProAt: NOON,
+      });
+      await ctx.db.insert("entitlements", {
+        userId: pagaSinPrueba, isPro: true, source: "revenuecat_webhook", updatedAt: NOON, periodType: "NORMAL", firstProAt: NOON,
+      });
+    });
+
+    await t.mutation(internal.adminAdapter.rollupDay, { day: DAY });
+    const rows = await t.run((ctx) => ctx.runQuery(components.adminKit.metrics.read, { from: DAY, to: DAY, keys: [] }));
+    const value = (key: string) => rows.find((row: { key: string; dim?: string; value: number }) => row.key === key && row.dim === undefined)?.value;
+
+    expect(value("trial.start")).toBe(1);
+    expect(value("trial.converted")).toBe(1);
+    expect(value("pro.new")).toBe(2);
+    expect(value("pro.active")).toBe(2);
+    expect(value("pro.conversion")).toBeCloseTo((2 / 3) * 100);
   });
 
   it("limitHits cuenta cuentas distintas en el total", () => {

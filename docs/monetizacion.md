@@ -52,19 +52,23 @@ subir la versión mínima en `appVersion`).
 
 ```bash
 QA_HARNESS=1 EXPO_PUBLIC_PAYMENTS_MODE=test npx expo start --web
-# /preguntar?qa=limit → "Seguir sin límite con Pro" → paywall US$2.99 → "Empezar con Pro"
+# /preguntar?qa=limit → "Seguir sin límite con Pro" → paywall mensual US$2.99 y anual US$24.99 → "Probar 7 días gratis"
 ```
 
 ### Lo que Luis configura para cobrar de verdad
 
-1. **App Store Connect**: suscripción auto-renovable mensual `pro_monthly` a
-   US$2.99 (grupo de suscripción nuevo), con nombre y descripción en español.
-   Aceptar el acuerdo de apps pagadas y cargar datos bancarios y fiscales.
-2. **Google Play Console**: suscripción `pro_monthly`, plan base mensual a
-   US$2.99. Perfil de pagos y cuentas de prueba de licencia.
-3. **RevenueCat**: proyecto con las apps de iOS y Android, entitlement `pro`,
-   offering `default` con el paquete mensual (detalle en
-   `docs/revenuecat-sandbox.md`).
+Planes, prueba y pasos completos: `docs/premium.md` y
+`docs/revenuecat-sandbox.md` → "Configuración".
+
+1. **App Store Connect**: suscripciones auto-renovables `pro_monthly`
+   (US$2.99/mes) y `pro_annual` (US$24.99/año) en un mismo grupo, con prueba
+   gratis de 1 semana. Aceptar el acuerdo de apps pagadas, cargar datos
+   bancarios y fiscales e inscribirse al Small Business Program.
+2. **Google Play Console**: suscripciones `pro_monthly` y `pro_annual` con
+   oferta de 7 días gratis. Perfil de pagos y cuentas de prueba de licencia.
+3. **RevenueCat**: proyecto con las apps de iOS y Android, entitlement `pro`
+   con los dos productos, offering `default` con los paquetes Monthly y
+   Annual.
 4. **Webhook**: URL `https://<deployment>.convex.site/revenuecat` con el mismo
    secreto que `npx convex env set REVENUECAT_WEBHOOK_SECRET`.
 5. **EAS**: `EXPO_PUBLIC_PAYMENTS_MODE=revenuecat` y
@@ -111,8 +115,9 @@ npx convex run monetization:report '{"days": 7}'
 | `users.active_1d` / `_7d` / `_30d` | Cuentas que abrieron la app o usaron la IA |
 | `quota.usage` (por módulo) | Usos de IA del día, Pro incluido |
 | `quota.limit_hit` (por módulo) | Cuentas gratis que gastaron su último uso del día o intentaron pasarse. Con 1 historia al día, hacer una ya cuenta |
-| `pro.active` / `pro.new` | Pro vigentes y conversiones nuevas del día |
-| `pro.conversion` | Pro sobre el total de cuentas |
+| `pro.active` / `pro.new` | Pro pagados vigentes y conversiones nuevas del día (primer cobro real; una prueba gratis no cuenta) |
+| `trial.start` / `trial.converted` | Pruebas gratis de 7 días iniciadas y convertidas a pago en el día |
+| `pro.conversion` | Pro pagados sobre el total de cuentas |
 | `pro.conversion_after_limit` | De quienes llegaron al límite en 30 días, cuántos son Pro. Al recalcular días pasados incluye a quien llegó después |
 
 La foto la arma `adminAdapter.rollupDay` cada hora y también se ve en el
