@@ -26,11 +26,23 @@ export async function isPremium(
 
 /**
  * Funciones que solo existen con Pro (no las que Pro deja usar sin límite: eso
- * lo decide `quotas.ts`). Agregar una acá y llamar a `checkFeature` antes de
- * tocar cuota o proveedor.
+ * lo decide `quotas.ts`). Para agregar una:
+ *
+ * 1. Sumala acá y en `PREMIUM_FEATURE_INFO` (el test exige las dos).
+ * 2. En el servidor, antes de tocar cuota o proveedor: desde una action,
+ *    `ctx.runQuery(internal.premium.checkFeature, { feature })`; desde una
+ *    mutation o query, `premiumGateForUser(ctx, userId, feature)`.
+ * 3. Si no pasa, devolvé `pro_required` y que la app muestre "Ver Pro".
+ *
+ * Nunca se suma algo que hoy es gratis (docs/premium.md): solo funciones nuevas.
  */
 export const PREMIUM_FEATURES = ["groupGuide"] as const;
 export type PremiumFeature = (typeof PREMIUM_FEATURES)[number];
+
+/** De dónde sale cada función exclusiva, para el doc y para el paywall. */
+export const PREMIUM_FEATURE_INFO: Record<PremiumFeature, { title: string; issue: string }> = {
+  groupGuide: { title: "Preparar para mi grupo", issue: "#188" },
+};
 
 const featureValidator = v.union(...PREMIUM_FEATURES.map((feature) => v.literal(feature)));
 
@@ -40,6 +52,15 @@ export type PremiumGate =
 
 export function premiumGate(premium: boolean, feature: PremiumFeature): PremiumGate {
   return premium ? { allowed: true } : { allowed: false, reason: "premium_required", feature };
+}
+
+/** El bloqueo desde una mutation o query que ya tiene al usuario. */
+export async function premiumGateForUser(
+  ctx: QueryCtx | MutationCtx,
+  userId: Id<"users">,
+  feature: PremiumFeature,
+): Promise<PremiumGate> {
+  return premiumGate(await isPremium(ctx, userId), feature);
 }
 
 /**

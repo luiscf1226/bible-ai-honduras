@@ -473,8 +473,16 @@ export default defineSchema({
     expiresAt: v.optional(v.number()),
     source: v.string(), // "revenuecat_webhook" · "beta_manual" · "test_mode"
     updatedAt: v.number(),
-    // Primera vez que esta cuenta pasó a Pro: conversiones nuevas por día.
+    // Primer cobro real (conversión): conversiones nuevas por día. Una prueba
+    // gratis no lo fija; lo fija la conversión de la prueba (docs/premium.md).
     firstProAt: v.optional(v.number()),
+    // Del último evento de RevenueCat: `period_type` ("TRIAL" · "INTRO" ·
+    // "NORMAL" · …) y `product_id` (`pro_monthly` · `pro_annual`).
+    periodType: v.optional(v.string()),
+    productId: v.optional(v.string()),
+    // Inicio de la prueba gratis de 7 días y, si pagó, cuándo se convirtió.
+    trialStartedAt: v.optional(v.number()),
+    trialConvertedAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 
   // Historial compartido (Voces, Q&A, Sentimiento). #35 borra estas filas

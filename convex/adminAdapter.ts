@@ -14,6 +14,7 @@ import {
 import { handleAdminRequest } from "./adminKit/httpHandler";
 import { activeAccounts } from "./activeDays";
 import { addDays, hondurasDateKey, parseDateKey } from "./devotional";
+import { TRIAL_PERIOD_TYPE } from "./entitlements";
 
 /**
  * Lo específico de Bible AI para el dashboard de admin (#235). El kit
@@ -47,6 +48,8 @@ const APP_METRICS: Record<string, MetricDescriptor> = {
   "pro.new": { label: "Pro nuevos", format: "number", chart: "series" },
   "pro.conversion": { label: "Conversión a Pro", format: "percent", chart: "kpi", aggregate: "last" },
   "pro.conversion_after_limit": { label: "Pro entre quienes llegaron al límite (30 días)", format: "percent", chart: "kpi", aggregate: "last" },
+  "trial.start": { label: "Pruebas gratis iniciadas", format: "number", chart: "series" },
+  "trial.converted": { label: "Pruebas convertidas a pago", format: "number", chart: "series" },
   "quota.usage": { label: "Usos de IA por módulo", format: "number", chart: "series", dimLabel: "Módulo" },
   "quota.limit_hit": { label: "Cuentas que llegaron al límite", format: "number", chart: "series", dimLabel: "Módulo" },
   "bible.chapters_opened": { label: "Capítulos abiertos", format: "number", chart: "topN", dimLabel: "Libro" },
@@ -71,7 +74,7 @@ export const MANIFEST: Manifest = {
       tab: "users",
       metrics: ["users.total", "users.new", "users.active_1d", "users.active_7d", "users.active_30d", "std.active_1d", "std.active_7d", "std.active_30d", "users.onboarded", "users.ai_consent", "users.referred_new", "users.by_version"],
     },
-    { title: "Pro", tab: "users", metrics: ["pro.active", "pro.new", "pro.conversion", "pro.conversion_after_limit", "quota.limit_hit"] },
+    { title: "Pro", tab: "users", metrics: ["pro.active", "pro.new", "pro.conversion", "pro.conversion_after_limit", "trial.start", "trial.converted", "quota.limit_hit"] },
     {
       title: "Costo y uso",
       tab: "ai",
@@ -193,13 +196,25 @@ async function appRows(ctx: MutationCtx, day: string, window: { startMs: number;
   const newUsers = users.filter((user) => inWindow(user._creationTime));
   const entitlements = await ctx.db.query("entitlements").collect();
 
+  // Pro pagado: una cuenta en la prueba gratis de 7 días tiene Pro pero
+  // todavía no es una conversión (docs/premium.md). Se mide aparte.
   const proUsers = new Set(
     entitlements
-      .filter((row) => row._creationTime < endMs && row.isPro && (row.expiresAt === undefined || row.expiresAt > endMs))
+      .filter(
+        (row) =>
+          row._creationTime < endMs &&
+          row.isPro &&
+          row.periodType !== TRIAL_PERIOD_TYPE &&
+          (row.expiresAt === undefined || row.expiresAt > endMs),
+      )
       .map((row) => row.userId),
   );
   const proActive = proUsers.size;
   const proNew = entitlements.filter((row) => row.firstProAt !== undefined && inWindow(row.firstProAt)).length;
+  const trialStart = entitlements.filter((row) => row.trialStartedAt !== undefined && inWindow(row.trialStartedAt)).length;
+  const trialConverted = entitlements.filter(
+    (row) => row.trialConvertedAt !== undefined && inWindow(row.trialConvertedAt),
+  ).length;
   const active = activeAccounts(users, day);
 
   const usage = await ctx.db
@@ -271,6 +286,8 @@ async function appRows(ctx: MutationCtx, day: string, window: { startMs: number;
     { key: "pro.new", value: proNew },
     { key: "pro.conversion", value: users.length === 0 ? 0 : (proActive / users.length) * 100 },
     { key: "pro.conversion_after_limit", value: limitedMonth.length === 0 ? 0 : (limitedMonthPro / limitedMonth.length) * 100 },
+    { key: "trial.start", value: trialStart },
+    { key: "trial.converted", value: trialConverted },
     ...withTotal("quota.usage", usageByModule),
     { key: "quota.limit_hit", value: limited.accounts },
     ...[...limited.byModule].map(([dim, value]) => ({ key: "quota.limit_hit", dim, value })),

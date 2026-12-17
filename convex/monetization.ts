@@ -23,6 +23,8 @@ export const REPORT_KEYS = [
   "pro.new",
   "pro.conversion",
   "pro.conversion_after_limit",
+  "trial.start",
+  "trial.converted",
 ] as const;
 
 export type ReportDay = { day: string } & Record<string, number | Record<string, number>>;

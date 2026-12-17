@@ -25,7 +25,7 @@ normal.
 |---|---|
 | `@clerk/expo`, `@clerk/expo/experimental` | sesión siempre iniciada, SSO y email-code que siempre pasan |
 | `convex/react`, `convex/react-clerk` | fixtures deterministas por nombre de función (`users:current`, `qa:thread`, …) |
-| `react-native-purchases` | oferta mensual con precio localizado; ver `?rc=` abajo |
+| `react-native-purchases` | planes mensual y anual con prueba de 7 días; ver `?rc=` abajo |
 | `expo-notifications` | permisos siempre concedidos |
 | `expo-local-authentication` | Face ID que siempre pasa (ver `?auth=` abajo) |
 
@@ -65,7 +65,7 @@ python3 qa-harness/build-report.py --embed      # QA-REPORT.html portable (~12 M
 | `?ver=NVI` | versión de la Biblia = NVI (sin corpus, igual que en producción) |
 | `?net=off` | modo avión (#160, #182): NetInfo sin red, las `useQuery` quedan en `undefined` y las mutaciones no vuelven, como el cliente real de Convex sin conexión |
 | `?fechas=hoy` / `?fechas=1` | Tus fechas (#204): cumpleaños y bautismo que caen hoy (tarjeta arriba del inicio) o en otra fecha (solo se ven en Mi espacio). Sin el parámetro, sin fechas |
-| `?rc=none` / `?rc=error` / `?rc=cancel` · `?precio=L 124.00` | Paywall (#144). Solo si arrancaste con `EXPO_PUBLIC_REVENUECAT_API_KEY=qa_harness`: sin `?rc=` hay oferta mensual a `US$4.99` (o el `?precio=` que pases); `none` sin offering, `error` la tienda sin red, `cancel` la persona cancela la compra. Sin la key se ve "Pro todavía no está a la venta" |
+| `?rc=none` / `?rc=error` / `?rc=cancel` / `?rc=monthly` / `?rc=notrial` · `?precio=L 124.00` | Paywall (#144, docs/premium.md). Solo si arrancaste con `EXPO_PUBLIC_REVENUECAT_API_KEY=qa_harness`: sin `?rc=` hay planes mensual (`US$2.99`, o el `?precio=` que pases) y anual (`US$24.99`) con prueba de 7 días; `monthly` solo el mensual, `notrial` sin prueba; `none` sin offering, `error` la tienda sin red, `cancel` la persona cancela la compra. Sin la key se ve "Pro todavía no está a la venta" |
 | `?plan=1` | plan anual empezado, en el día 5 con los días 3 y 4 pendientes |
 | `?ia=lista` / `?ia=sin-saldo` | Crear imagen (`/imagen`): la cita ya tiene fondo con IA, o pintarlo falla porque OpenAI no tiene saldo. Sin el parámetro, la cita no tiene fondo y "Con IA" lo pinta (queda en memoria). Con `?qa=limit`, la cuota del día está agotada |
 | `?amigos=normas` / `?amigos=vacio` | Amigos (1.0.3, `mocks/friends.js`): sin las normas aceptadas, o sin amigos ni solicitudes. Sin el parámetro hay 3 amigos (uno con mensajes sin leer y un versículo), una solicitud, una enviada y una persona bloqueada. `/amigo?code=BAH-7K2M9QX` muestra la tarjeta para agregar |

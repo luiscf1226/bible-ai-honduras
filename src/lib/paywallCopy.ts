@@ -1,5 +1,8 @@
 import { QUOTA_LIMITS } from "../../convex/quotaLimits";
-import type { MonthlyOfferResult, PurchaseResult } from "./revenuecat";
+import type { MonthlyOfferResult, PlanOffersResult, ProPlan, PurchaseResult } from "./revenuecat";
+
+/** Cualquier resultado de oferta: un plan o los dos. */
+type OfferStatus = MonthlyOfferResult | PlanOffersResult;
 
 // El número de devocionales sale de la cuota real (el prototipo decía "dos").
 export const PAYWALL_FEATURES = [
@@ -19,21 +22,63 @@ export const PAYWALL_PRODUCT_NAME = "Bible AI Honduras Pro";
  * Precio, duración y renovación (#144, App Store 3.1.2). El precio llega de la
  * tienda ya localizado (`product.priceString`): acá nunca se escribe un monto.
  */
-export function paywallPriceHint(): string {
-  return "al mes · se renueva sola";
+export function paywallPriceHint(plan: ProPlan = "monthly"): string {
+  return plan === "annual" ? "al año · se renueva sola" : "al mes · se renueva sola";
 }
 
-export function paywallRenewalTerms(params: { priceString: string; productName?: string | null }): string {
+export const PAYWALL_PLAN_LABEL: Record<ProPlan, string> = { monthly: "Mensual", annual: "Anual" };
+
+/** Marca del plan anual. El % sale de los precios de la tienda, nunca escrito a mano. */
+export function annualBadge(savingsPercent: number | null): string {
+  return savingsPercent ? `El que más ahorra · ${savingsPercent} % menos` : "El que más ahorra";
+}
+
+/** Línea de la prueba en la tarjeta del plan, solo si la tienda la ofrece a esta cuenta. */
+export function trialHint(trialDays: number | null): string | null {
+  return trialDays ? `Primeros ${trialDays} días gratis` : null;
+}
+
+export function paywallCtaLabel(trialDays: number | null): string {
+  return trialDays ? `Probar ${trialDays} días gratis` : "Empezar con Pro";
+}
+
+// Dónde se cancela: las dos tiendas piden decirlo junto a una prueba gratis.
+const CANCEL_WHERE =
+  "Cancelala desde Ajustes › tu nombre › Suscripciones en iPhone, o desde Play Store › Pagos y suscripciones en Android,";
+
+/**
+ * Términos de la suscripción (App Store 3.1.2, Google Play): qué se cobra,
+ * cuánto, cuándo, que se renueva sola y cómo cancelar. Con prueba gratis dice
+ * que el primer cobro llega al terminarla.
+ */
+export function paywallRenewalTerms(params: {
+  priceString: string;
+  productName?: string | null;
+  plan?: ProPlan;
+  trialDays?: number | null;
+}): string {
   const name = params.productName?.trim() || PAYWALL_PRODUCT_NAME;
+  const annual = params.plan === "annual";
+  const kind = annual ? "anual" : "mensual";
+  const every = annual ? "cada año" : "cada mes";
+  const period = annual ? "el año" : "el mes";
+  if (params.trialDays) {
+    return (
+      `${name}: ${params.trialDays} días gratis y después suscripción ${kind} de ${params.priceString}. ` +
+      `El primer cobro se hace a tu cuenta de App Store o Google Play cuando termina la prueba, y después ` +
+      `se renueva automáticamente ${every} por el mismo precio. ${CANCEL_WHERE} al menos 24 horas antes ` +
+      `de que termine la prueba para que no se cobre, o antes de que termine ${period} para que no se renueve.`
+    );
+  }
   return (
-    `${name}: suscripción mensual de ${params.priceString}. Se renueva automáticamente cada mes ` +
-    "y se cobra a tu cuenta de App Store o Google Play. Cancelala desde la tienda al menos 24 horas " +
-    "antes de que termine el mes para que no se renueve."
+    `${name}: suscripción ${kind} de ${params.priceString}. Se renueva automáticamente ${every} ` +
+    `y se cobra a tu cuenta de App Store o Google Play. ${CANCEL_WHERE} al menos 24 horas ` +
+    `antes de que termine ${period} para que no se renueve.`
   );
 }
 
 /** Estado de la oferta mientras se carga o si no llegó. `null` = hay precio, no hay aviso. */
-export function offerNotice(result: MonthlyOfferResult | undefined): string | null {
+export function offerNotice(result: OfferStatus | undefined): string | null {
   if (result === undefined) return "Buscando el precio en la tienda…";
   if (result.ok) return null;
   switch (result.reason) {
@@ -49,7 +94,7 @@ export function offerNotice(result: MonthlyOfferResult | undefined): string | nu
 }
 
 /** La oferta falló de una forma que vale la pena reintentar. */
-export function offerRetryable(result: MonthlyOfferResult | undefined): boolean {
+export function offerRetryable(result: OfferStatus | undefined): boolean {
   return result !== undefined && !result.ok && (result.reason === "network_error" || result.reason === "offering_unavailable");
 }
 

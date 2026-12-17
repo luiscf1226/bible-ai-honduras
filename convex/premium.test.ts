@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { PREMIUM_FEATURES, isPremium, premiumGate } from "./premium";
+import { PREMIUM_FEATURE_INFO, PREMIUM_FEATURES, isPremium, premiumGate, premiumGateForUser } from "./premium";
 import schema from "./schema";
 
 const modules = {
@@ -49,8 +49,26 @@ describe("premiumGate", () => {
     expect(premiumGate(true, "groupGuide")).toEqual({ allowed: true });
   });
 
-  it("en este primer paso hay una sola función premium", () => {
+  it("hoy hay una sola función exclusiva, y cada una tiene su descripción", () => {
     expect(PREMIUM_FEATURES).toEqual(["groupGuide"]);
+    expect(Object.keys(PREMIUM_FEATURE_INFO).sort()).toEqual([...PREMIUM_FEATURES].sort());
+  });
+
+  it("premiumGateForUser bloquea o deja pasar desde una mutation o query", async () => {
+    const t = convexTest(schema, modules);
+    const free = await signUp(t, "gate_user_gratis");
+    const pro = await signUp(t, "gate_user_pro");
+    await setEntitlement(t, pro, { isPro: true });
+    expect((await t.run((ctx) => premiumGateForUser(ctx, free, "groupGuide"))).allowed).toBe(false);
+    expect(await t.run((ctx) => premiumGateForUser(ctx, pro, "groupGuide"))).toEqual({ allowed: true });
+  });
+
+  it("una prueba gratis vigente desbloquea las funciones exclusivas", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await signUp(t, "gate_trial");
+    await setEntitlement(t, userId, { isPro: true, expiresAt: Date.now() + 7 * DAY_MS });
+    await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("entitlements").first())!._id, { periodType: "TRIAL" }));
+    expect((await t.run((ctx) => premiumGateForUser(ctx, userId, "groupGuide"))).allowed).toBe(true);
   });
 });
 

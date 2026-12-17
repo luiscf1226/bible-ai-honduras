@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  getMonthlyOffer, logIn, logOut, purchaseMonthly, purchasesConfigured,
+  getMonthlyOffer, getPlanOffers, logIn, logOut, purchaseMonthly, purchasePlan, purchasesConfigured,
   resetRevenueCatForTests, restorePurchases, setReferralAttribute, setRevenueCatNativeForTests,
 } from "./revenuecat";
 import { paymentsMode } from "./releaseConfig";
@@ -23,7 +23,8 @@ describe("edición gratuita (sin EXPO_PUBLIC_PAYMENTS_MODE)", () => {
     expect(paymentsMode()).toBe("off");
     expect(purchasesConfigured()).toBe(false);
     for (const run of [logIn("review-user"), logOut(), getMonthlyOffer("review-user"),
-      purchaseMonthly("review-user"), restorePurchases("review-user")]) {
+      purchaseMonthly("review-user"), restorePurchases("review-user"), getPlanOffers("review-user"),
+      purchasePlan("annual", "review-user")]) {
       expect(await run).toEqual({ ok: false, reason: "not_configured" });
     }
     await setReferralAttribute("BAH-1234567");
@@ -47,6 +48,11 @@ describe("modo de prueba (EXPO_PUBLIC_PAYMENTS_MODE=test)", () => {
     });
     expect(purchasesConfigured()).toBe(false);
     expect(await purchaseMonthly("tester")).toEqual({ ok: false, reason: "not_configured" });
+    const plans = await getPlanOffers("tester");
+    expect(plans.ok && plans.offers.monthly).toMatchObject({ priceString: "US$2.99", freeTrialDays: 7 });
+    expect(plans.ok && plans.offers.annual).toMatchObject({ priceString: "US$24.99", freeTrialDays: 7 });
+    expect(plans.ok && plans.offers.annualSavingsPercent).toBe(30);
+    expect(await purchasePlan("annual", "tester")).toEqual({ ok: false, reason: "not_configured" });
     for (const operation of Object.values(native)) expect(operation).not.toHaveBeenCalled();
   });
 });

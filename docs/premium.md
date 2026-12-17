@@ -5,10 +5,13 @@ freemium que ya está en master (#274, `docs/monetizacion.md`): no lo reemplaza,
 lo extiende. "Premium" y "Pro" son lo mismo; en la app y en el código se llama
 **Pro**.
 
-Estado: **plan**. En código solo existe el paso 1 (flag `is_premium` y una
-función bloqueada en el servidor). La prueba de 7 días y el plan anual no están
-implementados, ni configurados en ninguna tienda. Nada de esto cambia
-producción: `EXPO_PUBLIC_PAYMENTS_MODE` sigue como está.
+Estado: **decidido por Luis** (prueba de 7 días: sí; mensual US$2.99 y anual
+US$24.99; Pro tendrá funciones exclusivas). En código: flag `is_premium`,
+bloqueo de servidor de funciones exclusivas, webhook que distingue prueba de
+conversión, app que lee los dos planes y paywall de dos planes. **Nada está
+configurado en ninguna tienda** y nada de esto cambia producción:
+`EXPO_PUBLIC_PAYMENTS_MODE` sigue como está, así que la edición gratuita no ve
+el paywall.
 
 ---
 
@@ -36,6 +39,9 @@ Reglas que no cambian:
 - Pro sigue contando su uso (métricas), sin tope.
 - Si un número cambia, cambia en `quotaLimits.ts` y nada más.
 
+Una prueba gratis vigente desbloquea todo lo de la columna "Premium", igual que
+un plan pagado.
+
 Propuesta (no decidida): mantener los límites actuales al lanzar el cobro y
 moverlos solo con datos de `quota.limit_hit` y `pro.conversion_after_limit`
 (`npx convex run monetization:report`).
@@ -54,14 +60,20 @@ Entradas que ya existen:
 3. **Preparar para mi grupo** (`app/leer/guia.tsx`): tarjeta "Ver Pro".
 4. **Ajustes** (`app/ajustes.tsx`).
 
-Cuando existan la prueba y el anual, el mismo paywall muestra dos opciones
-(mensual y anual) y el texto de la prueba. No se agregan paywalls en el
-onboarding ni al abrir la app: el valor se ve primero y el paywall aparece
-cuando la persona ya usó la función.
+El paywall muestra dos tarjetas, **Mensual** y **Anual**; el anual va marcado
+"El que más ahorra · N % menos" (el % sale de los precios de la tienda) y
+arranca elegido. Con prueba disponible, cada tarjeta dice "Primeros 7 días
+gratis" y el botón "Probar 7 días gratis"; sin prueba (la cuenta ya la usó),
+"Empezar con Pro". Debajo, el texto que piden las tiendas
+(`paywallRenewalTerms`): cuánto, cuándo es el primer cobro, que se renueva
+sola y dónde se cancela en iPhone y en Android. No se agregan paywalls en el
+onboarding ni al abrir la app.
 
-El diseño de la pantalla con dos planes **no está en el prototipo**. Por la
-regla dura #1, se decide primero en Claude Design y se re-exporta a `design/`
-antes de tocar `app/paywall.tsx`.
+**Pendiente de diseño (regla dura #1)**: el prototipo tiene una sola tarjeta de
+precio. Las dos tarjetas reutilizan esa tarjeta y sus tokens
+(`tokens.paywall.*`), sin colores, tamaños ni radios nuevos, pero el diseño
+tiene que salir de Claude Design y re-exportarse a `design/`. Mientras tanto
+el paywall solo existe en los modos `test` y `revenuecat`.
 
 ## 3. Cómo se guarda la suscripción por usuario
 
@@ -69,7 +81,8 @@ Ya existe y se reutiliza: Convex es la única fuente de verdad.
 
 - Tabla `entitlements` (`convex/schema.ts`): una fila por usuario con `isPro`,
   `expiresAt`, `source` (`revenuecat_webhook` · `beta_manual` · `test_mode`),
-  `updatedAt` y `firstProAt`.
+  `updatedAt`, `firstProAt` (primer cobro real), y del webhook `periodType`,
+  `productId`, `trialStartedAt` y `trialConvertedAt`.
 - La escribe el webhook de RevenueCat (`POST /revenuecat` →
   `entitlements.upsertFromWebhook`), la beta manual (`grantProForBeta`) o el
   modo de prueba (`grantTestPro`). El `app_user_id` de RevenueCat es el Clerk
@@ -82,13 +95,18 @@ vencer (`entitlementIsActive`). La usan las cuotas (`quotas.ts`) y las
 funciones premium (`premium.checkFeature`), así un Pro comprado, de cortesía o
 de prueba desbloquea exactamente lo mismo.
 
-Lo que falta para prueba y anual (pendiente, no implementado):
+Prueba y conversión (`entitlements.conversionFields`):
 
-- Guardar `productId` (`pro_monthly` / `pro_annual`) y `periodType` (`TRIAL` /
-  `NORMAL`) que manda el webhook. Hoy no se guardan, y por eso
-  `pro.new`/`firstProAt` contarían el inicio de una prueba como conversión.
-- Separar en métricas: pruebas iniciadas, pruebas convertidas, mensuales y
-  anuales.
+- Una prueba (`period_type: TRIAL`) da Pro hasta `expiration_at_ms` y fija
+  `trialStartedAt`, pero **no** `firstProAt`: no es una conversión.
+- La conversión se registra en el primer cobro real: la `RENEWAL` que cierra
+  la prueba (`is_trial_conversion`) o una compra `NORMAL` sin prueba. Ahí se
+  fija `firstProAt` y, si venía de una prueba, `trialConvertedAt`.
+- Métricas (`monetization:report` y el dashboard de admin): `trial.start` y
+  `trial.converted` por día; `pro.active`, `pro.new`, `pro.conversion` y
+  `pro.conversion_after_limit` cuentan solo Pro pagado.
+- Falta (no pedido aún): métricas por plan (mensual vs. anual) con
+  `productId`.
 - Al borrar la cuenta (`users.ts`) se borra la fila, pero **la suscripción de la
   tienda no se cancela**: la persona la cancela en la tienda. Ya está avisado
   en el flujo de borrado; con prueba gratis hay que repetirlo en el paywall.
@@ -99,8 +117,8 @@ Lo que falta para prueba y anual (pendiente, no implementado):
 
 RevenueCat (`react-native-purchases`, `src/lib/revenuecat.ts`) sobre App Store
 y Google Play, con webhook a Convex. Contrato estable en
-`docs/revenuecat-sandbox.md`: entitlement `pro`, offering `default`, paquete
-mensual `pro_monthly`.
+`docs/revenuecat-sandbox.md`: entitlement `pro`, offering `default`, paquetes
+`pro_monthly` y `pro_annual`.
 
 ### Las reglas de las tiendas deciden casi todo
 
@@ -142,60 +160,84 @@ productos.
 
 | Plan | Producto | Precio | Estado |
 | --- | --- | --- | --- |
-| Mensual | `pro_monthly` | **US$2.99/mes** | En el repo (`PRO_MONTHLY_PRICE_USD`, `docs/monetizacion.md`) |
-| Anual | `pro_annual` | **Propuesta: US$24.99/año** (~30 % menos que 12 × 2.99 = 35.88) | Propuesta, sin decidir |
-| Prueba gratis | Oferta introductoria sobre mensual y anual | 7 días, luego se cobra el plan elegido | Propuesta de este plan; hoy `docs/revenuecat-sandbox.md` dice "Trial: ninguno en v1" |
+| Mensual | `pro_monthly` | **US$2.99/mes** | Confirmado (`PRO_MONTHLY_PRICE_USD`) |
+| Anual | `pro_annual` | **US$24.99/año** (30 % menos que 12 × 2.99 = 35.88) | Confirmado (`PRO_ANNUAL_PRICE_USD`) |
+| Prueba gratis | Oferta introductoria en los dos planes | 7 días, después se cobra el plan elegido | Confirmado (`PRO_TRIAL_DAYS`) |
 
-Cómo se configuraría (no se hace en este paso):
+Los precios en `src/lib/releaseConfig.ts` solo los usa el modo de prueba: en
+una compra real el precio y la prueba llegan de la tienda.
 
-1. **App Store Connect**: `pro_annual` en el **mismo grupo de suscripción** que
-   `pro_monthly` (así la persona cambia de plan y no paga dos). Oferta
-   introductoria "Prueba gratis, 1 semana" en los dos. Apple da una sola prueba
-   por grupo por Apple ID.
-2. **Google Play**: suscripción con plan base mensual y plan base anual, y una
-   oferta de prueba gratis de 7 días con elegibilidad "nunca tuvo esta
-   suscripción".
-3. **RevenueCat**: adjuntar `pro_annual` al entitlement `pro` y agregar el
-   paquete Annual (`$rc_annual`) al offering `default`.
-4. **Convex**: el webhook ya maneja la prueba sin cambios — una prueba llega
-   como `INITIAL_PURCHASE` con el entitlement `pro` y `expiration_at_ms` al
-   final de los 7 días, así que `is_premium` queda verdadero hasta esa fecha;
-   la conversión llega como `RENEWAL`; cancelar durante la prueba llega como
-   `CANCELLATION` (sigue Pro hasta vencer) y luego `EXPIRATION`. Falta guardar
-   `period_type` y `product_id` (sección 3).
-5. **App**: `src/lib/revenuecat.ts` hoy solo lee `offerings.current.monthly`;
-   habría que leer también `annual` y mostrar el texto de la prueba que entrega
-   la tienda (precio localizado, nunca escrito en la app — guía 3.1.2).
-6. **Copy del paywall**: decir claro cuándo se cobra, cuánto, que se renueva
-   solo y cómo cancelar (requisito de las dos tiendas para pruebas gratis).
+Configuración en App Store Connect, Play Console y RevenueCat, paso a paso:
+`docs/revenuecat-sandbox.md` → "Configuración". En resumen: `pro_monthly` y
+`pro_annual` en el mismo grupo de suscripción (Apple) con prueba gratis de 1
+semana como oferta introductoria; en Play, plan base mensual y anual con una
+oferta de 7 días gratis para quien nunca tuvo la suscripción; en RevenueCat,
+los dos productos en el entitlement `pro` y los paquetes Monthly y Annual en el
+offering `default`.
 
-## Paso 1 (este cambio)
+En código:
+
+- **Convex**: el webhook lee `period_type`, `product_id` e
+  `is_trial_conversion` (sección 3).
+- **App**: `src/lib/revenuecat.ts` → `getPlanOffers` lee los paquetes
+  `monthly` y `annual` de `offerings.current`, con precio localizado, días de
+  prueba (`introPrice` en 0 en iOS, fase gratis en Android) y % de ahorro;
+  `purchasePlan(plan)` compra el elegido.
+- **Paywall**: sección 2.
+
+## 6. Funciones exclusivas de Pro
+
+Mecanismo: `convex/premium.ts` → `PREMIUM_FEATURES` +
+`PREMIUM_FEATURE_INFO`, y el bloqueo `checkFeature` (actions) o
+`premiumGateForUser` (mutations y queries). El comentario de
+`PREMIUM_FEATURES` dice cómo agregar una.
+
+**Regla: ninguna función que hoy es gratis pasa a Pro.** Solo entran
+funciones nuevas.
+
+Hoy exclusiva:
+
+- **Preparar para mi grupo** (#188, `qa.prepareGroupGuide`).
+
+Propuestas (sin implementar, todas funciones nuevas):
+
+| Propuesta | Por qué Pro | Regla dura |
+| --- | --- | --- |
+| Estudio guiado de un libro (varios días, con preguntas por capítulo) | Cuesta IA por día y es para quien ya usa Preguntar a diario | #4: cada pregunta anclada al RAG, como la guía de grupo |
+| Guía de grupo para una serie de capítulos (célula de varias semanas) | Extiende la exclusiva que ya existe | #4 |
+| Exportar la guía de grupo o las notas de sermón en PDF para imprimir | Útil para líderes; sin costo de IA extra | — |
+| Historias ilustradas en alta resolución para imprimir | Las historias ya son lo más caro; la versión de pantalla sigue con su límite gratis | — |
+
+Cada una necesita su diseño en Claude Design antes de codearse (regla dura #1).
+
+## Pasos 1 y 2 (en código)
 
 - `convex/premium.ts`: `isPremium(ctx, userId)` (el flag), `PREMIUM_FEATURES`
-  y `checkFeature`, el bloqueo del servidor.
+  y el bloqueo del servidor.
 - `quotas.ts` usa el mismo `isPremium` para "Pro no tiene límite".
 - La función bloqueada es **Preparar para mi grupo** (`qa.prepareGroupGuide`):
   `checkFeature({ feature: "groupGuide" })` corre antes de tocar la cuota o a
   cualquier proveedor; si es falso devuelve `pro_required` (lo que la app ya
-  entiende).
+  entiende). Es la que menos cambia a quien no paga: ya era Pro desde #188 y su
+  entrada en el lector solo aparece con pagos encendidos.
+- Webhook con prueba y conversión, métricas `trial.*`, planes en la app y
+  paywall de dos planes (secciones 2, 3 y 5).
 
-**Por qué esa función**: es la que menos cambia a quien no paga. Ya era Pro
-desde #188 y su entrada en el lector solo aparece con pagos encendidos, así que
-en la edición gratuita actual ningún usuario gratis la ve ni la pierde. El
-cambio solo mueve la decisión al flag único. Bloquear cualquier otra (por
-ejemplo una de las 5 con límite diario) le quitaría algo a usuarios gratis hoy.
+Tests: `convex/premium.test.ts`, `convex/entitlements.test.ts` (prueba gratis),
+`convex/adminAdapter.test.ts` (métricas), `convex/rag/groupGuide.test.ts`,
+`src/lib/revenuecat.test.ts`, `src/lib/freeRelease.test.ts` y
+`src/lib/paywallCopy.test.ts`.
 
-Tests: `convex/premium.test.ts` (flag falso, verdadero, vencido, sin sesión;
-bloqueo y permiso) y `convex/rag/groupGuide.test.ts` (la acción completa con
-cuenta gratis, Pro y Pro vencido).
+## Lo que Luis todavía tiene que hacer
 
-## Decisiones pendientes de Luis
-
-1. Confirmar la prueba de 7 días (contradice "Trial: ninguno en v1" de
-   `docs/revenuecat-sandbox.md`) y si aplica a mensual, anual o los dos.
-2. Precio del anual (la propuesta es US$24.99).
-3. Cuenta bancaria y fiscal de Honduras en Apple y Google; inscribirse al Small
-   Business Program de Apple.
-4. Diseño del paywall con dos planes en Claude Design (regla dura #1).
-5. Si las funciones premium nuevas (más allá de "sin límite") entran en v1 o
-   se deja Pro solo como "sin límite".
+1. **Apple**: acuerdo de apps pagadas, cuenta bancaria y datos fiscales de
+   Honduras; inscribirse al Small Business Program; crear `pro_monthly` y
+   `pro_annual` en un grupo con prueba gratis de 1 semana.
+2. **Google**: perfil de pagos con cuenta bancaria y datos fiscales;
+   suscripciones `pro_monthly` y `pro_annual` con oferta de 7 días gratis;
+   verificar si Honduras tiene facturación alternativa (no la asumimos).
+3. **RevenueCat**: importar los dos productos, adjuntarlos a `pro`, paquetes
+   Monthly y Annual en `default`, webhook a Convex.
+4. **Claude Design**: el paywall de dos planes (regla dura #1) y el diseño de
+   cada función exclusiva nueva que se apruebe de la sección 6.
+5. Elegir qué propuestas de la sección 6 entran en v1.

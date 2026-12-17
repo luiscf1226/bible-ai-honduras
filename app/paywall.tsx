@@ -12,20 +12,26 @@ import { Brand } from "../src/components/Brand";
 import { goBackOrHome } from "../src/components/ScreenHeader";
 import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from "../src/lib/legalLinks";
 import {
+  annualBadge,
   offerNotice,
   offerRetryable,
   PAYWALL_FEATURES,
+  PAYWALL_PLAN_LABEL,
   PAYWALL_TEST_MODE_NOTICE,
+  paywallCtaLabel,
   paywallPriceHint,
   paywallRenewalTerms,
   purchaseNotice,
+  trialHint,
 } from "../src/lib/paywallCopy";
 import {
-  getMonthlyOffer,
+  getPlanOffers,
+  PRO_PLANS,
   purchasesConfigured,
-  purchaseMonthly,
+  purchasePlan,
   restorePurchases,
-  type MonthlyOfferResult,
+  type PlanOffersResult,
+  type ProPlan,
   type PurchaseResult,
 } from "../src/lib/revenuecat";
 import { track } from "../src/lib/telemetry";
@@ -44,18 +50,25 @@ function PaidPaywallScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [awaitingUnlock, setAwaitingUnlock] = useState(false);
-  // Precio real de la tienda (#144). Sin oferta no hay precio ni compra:
-  // Apple rechaza un precio escrito a mano o un CTA que no compra.
-  const [offer, setOffer] = useState<MonthlyOfferResult | undefined>(undefined);
+  // Precio real de la tienda (#144) para mensual y anual. Sin oferta no hay
+  // precio ni compra: Apple rechaza un precio escrito a mano o un CTA que no compra.
+  const [offer, setOffer] = useState<PlanOffersResult | undefined>(undefined);
+  // El anual va marcado como el que más ahorra y arranca elegido si existe.
+  const [plan, setPlan] = useState<ProPlan>("annual");
   const canRestore = purchasesConfigured();
-  const priceString = offer?.ok ? offer.offer.priceString : null;
+  const offers = offer?.ok ? offer.offers : null;
+  const available = PRO_PLANS.filter((candidate) => offers?.[candidate]);
+  const selectedPlan = offers?.[plan] ? plan : available[0];
+  const selected = selectedPlan && offers ? offers[selectedPlan] : null;
+  const priceString = selected?.priceString ?? null;
+  const trialDays = selected?.freeTrialDays ?? null;
   const canPurchase = priceString !== null;
 
   const loadOffer = useCallback(() => {
     setOffer(undefined);
     let alive = true;
-    void getMonthlyOffer(userId ?? undefined)
-      .catch((): MonthlyOfferResult => ({ ok: false, reason: "offering_unavailable" }))
+    void getPlanOffers(userId ?? undefined)
+      .catch((): PlanOffersResult => ({ ok: false, reason: "offering_unavailable" }))
       .then((result) => alive && setOffer(result));
     return () => {
       alive = false;
@@ -90,11 +103,11 @@ function PaidPaywallScreen() {
       goBackOrHome();
       return;
     }
-    if (!canPurchase) return;
+    if (!canPurchase || !selectedPlan) return;
     setBusy(true);
     setNotice(null);
     try {
-      const result = testMode ? await simulatePurchase() : await purchaseMonthly(userId ?? undefined);
+      const result = testMode ? await simulatePurchase() : await purchasePlan(selectedPlan, userId ?? undefined);
       if (result.ok) {
         track("purchase_completed");
         // Pro llega cuando el webhook escribe `entitlements.mine`; mientras, se espera.
@@ -165,10 +178,38 @@ function PaidPaywallScreen() {
             ))}
           </View>
 
-          {canPurchase ? (
-            <View style={styles.priceCard} testID="paywall-price">
-              <Text style={styles.price}>{priceString}</Text>
-              <Text style={styles.priceHint}>{paywallPriceHint()}</Text>
+          {offers && !isPro ? (
+            <View accessibilityRole="radiogroup" style={styles.plans} testID="paywall-price">
+              {available.map((candidate) => {
+                const planOffer = offers[candidate]!;
+                const isSelected = candidate === selectedPlan;
+                const trial = trialHint(planOffer.freeTrialDays);
+                return (
+                  <Pressable
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: isSelected, disabled: busy }}
+                    disabled={busy}
+                    key={candidate}
+                    onPress={() => setPlan(candidate)}
+                    style={[styles.planCard, isSelected ? styles.planCardSelected : null]}
+                    testID={`paywall-plan-${candidate}`}
+                  >
+                    <View style={styles.planHeader}>
+                      <Text style={styles.planLabel}>{PAYWALL_PLAN_LABEL[candidate]}</Text>
+                      {candidate === "annual" ? (
+                        <Text style={styles.planBadge} testID="paywall-plan-annual-badge">
+                          {annualBadge(offers.annualSavingsPercent)}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.planPriceRow}>
+                      <Text style={styles.price}>{planOffer.priceString}</Text>
+                      <Text style={styles.priceHint}>{paywallPriceHint(candidate)}</Text>
+                    </View>
+                    {trial ? <Text style={styles.planTrial}>{trial}</Text> : null}
+                  </Pressable>
+                );
+              })}
             </View>
           ) : null}
 
@@ -187,7 +228,9 @@ function PaidPaywallScreen() {
               style={({ pressed }) => [styles.cta, pressed && styles.pressed, busy && styles.busy]}
               testID="paywall-subscribe"
             >
-              <Text style={styles.ctaLabel}>{isPro ? "Ya eres Pro" : busy ? "Abriendo la tienda…" : "Empezar con Pro"}</Text>
+              <Text style={styles.ctaLabel}>
+                {isPro ? "Ya eres Pro" : busy ? "Abriendo la tienda…" : paywallCtaLabel(trialDays)}
+              </Text>
             </Pressable>
           ) : offerStatus ? (
             <View style={styles.offerStatus}>
@@ -224,9 +267,9 @@ function PaidPaywallScreen() {
             </Text>
           ) : null}
 
-          {priceString ? (
+          {priceString && selectedPlan && !isPro ? (
             <Text style={styles.legal} testID="paywall-renewal-terms">
-              {paywallRenewalTerms({ priceString, productName: offer?.ok ? offer.offer.title : null })}
+              {paywallRenewalTerms({ priceString, productName: selected?.title, plan: selectedPlan, trialDays })}
             </Text>
           ) : null}
 
@@ -308,16 +351,39 @@ const styles = StyleSheet.create({
     lineHeight: tokens.type.caption.lineHeight,
     marginTop: tokens.space.xs,
   },
-  priceCard: {
-    alignItems: "baseline",
-    backgroundColor: tokens.paywall.color.priceFill,
-    borderColor: tokens.paywall.color.priceBorder,
+  // Dos planes (pendiente de Claude Design, regla dura #1): cada tarjeta es la
+  // tarjeta de precio del prototipo; la elegida lleva su borde y fondo dorados,
+  // la otra solo la línea de los beneficios.
+  plans: { gap: tokens.space.md, marginTop: tokens.space.xxl + tokens.space.sm },
+  planCard: {
+    borderColor: tokens.paywall.color.featureRule,
     borderRadius: tokens.radius.xl,
     borderWidth: 1,
-    flexDirection: "row",
     gap: tokens.space.sm,
-    marginTop: tokens.space.xxl + tokens.space.sm,
     padding: tokens.space.xl,
+  },
+  planCardSelected: {
+    backgroundColor: tokens.paywall.color.priceFill,
+    borderColor: tokens.paywall.color.priceBorder,
+  },
+  planHeader: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: tokens.space.sm },
+  planLabel: {
+    color: tokens.paywall.color.title,
+    fontFamily: tokens.font.sans,
+    fontSize: tokens.type.label.size,
+  },
+  planBadge: {
+    color: tokens.paywall.color.check,
+    fontFamily: tokens.font.sansMedium,
+    fontSize: tokens.type.overline.size,
+    letterSpacing: tokens.type.overline.letterSpacing,
+  },
+  planPriceRow: { alignItems: "baseline", flexDirection: "row", gap: tokens.space.sm },
+  planTrial: {
+    color: tokens.paywall.color.muted,
+    fontFamily: tokens.font.sansLight,
+    fontSize: tokens.type.caption.size,
+    lineHeight: tokens.type.caption.lineHeight,
   },
   price: {
     color: tokens.paywall.color.title,
